@@ -1,0 +1,88 @@
+{
+  "version": "V241.0-ULTRA-APEX-AUTOPILOT",
+  "job_id": "JOB_C3916D6022",
+  "rank_list_id": "RL_60375ee",
+  "exam_name": "3rd grade L2",
+  "folder_name": "3rd_grade_l2_60375ee",
+  "generated_at": "2026-12-10T11:22:05Z",
+  "build_duration_sec": 74.227,
+  "pdf_type": "NATIVE_TEXT",
+  "total_pages": 1000,
+  "native_pages": 1000,
+  "scanned_pages": 0,
+  "table_structure": "SINGLE_COLUMN",
+  "detected_headers": [
+    "Merit",
+    "Marks",
+    "Roll no",
+    "Candidate Name",
+    "Father Name",
+    "Mother Name",
+    "Gender",
+    "Cat",
+    "SubCat",
+    "TSP"
+  ],
+  "build_confidence": 0.99,
+  "avg_ocr_confidence": null,
+  "duplicate_count": 0,
+  "invalid_count": 0,
+  "ranking_policy": "AUTO",
+  "total_candidates": 59989,
+  "effective_ranking_basis": "RAW_MARKS",
+  "has_official_normalized_marks": false,
+  "tsp_count": 0,
+  "non_tsp_count": 59989,
+  "topper": {
+    "roll_no": "493009",
+    "candidate_name": "SUBHASH KUMAWAT",
+    "raw_marks": 245.7465,
+    "normalized_marks": null,
+    "ranking_score": 245.7465,
+    "category": "OBC",
+    "gender": "M",
+    "area": "NON-TSP",
+    "overall_rank": 1
+  },
+  "category_stats": {
+    "EWS": {
+      "count": 8315,
+      "max_marks": 240.8545,
+      "min_marks": 145.6808,
+      "avg_marks": 170.07
+    },
+    "GEN": {
+      "count": 4469,
+      "max_marks": 235.0704,
+      "min_marks": 145.784,
+      "avg_marks": 168.92
+    },
+    "MBC": {
+      "count": 2420,
+      "max_marks": 233.0704,
+      "min_marks": 145.784,
+      "avg_marks": 167.67
+    },
+    "OBC": {
+      "count": 34295,
+      "max_marks": 245.7465,
+      "min_marks": 145.6808,
+      "avg_marks": 170.7
+    },
+    "SC": {
+      "count": 7001,
+      "max_marks": 239.2958,
+      "min_marks": 145.6808,
+      "avg_marks": 165.41
+    },
+    "ST": {
+      "count": 3489,
+      "max_marks": 221.1737,
+      "min_marks": 145.6808,
+      "avg_marks": 163.48
+    }
+  },
+  "shard_count": 1000,
+  "non_empty_shards": 1000,
+  "shard_key_algorithm": "digits_last3_else_poly31_mod1000"
+}
