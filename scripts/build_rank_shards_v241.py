@@ -249,13 +249,21 @@ class CandidateRecord:
     source_page: int
     extraction_method: str
     confidence_score: float
+    official_rank: Optional[int] = None
+    sub_category: str = ""
+    row_order: int = 0
     # Populated by RankingEngineV241
     overall_rank: Optional[int] = None
     category_rank: Optional[int] = None
+    gender_rank: Optional[int] = None
     category_gender_rank: Optional[int] = None
     tsp_rank: Optional[int] = None
     non_tsp_rank: Optional[int] = None
+    sub_category_rank: Optional[int] = None
     normalized_rank: Optional[int] = None
+    tie_group_count: int = 1
+    tie_group_start: Optional[int] = None
+    tie_group_end: Optional[int] = None
     percentile: Optional[float] = None
     ranking_score: Optional[float] = None
     ocr_corrected: bool = False
@@ -269,15 +277,22 @@ class CandidateRecord:
             "category": self.category,
             "gender": self.gender,
             "area": self.area,
+            "sub_category": self.sub_category,
+            "official_rank": self.official_rank,
             "source_page": self.source_page,
             "extraction_method": self.extraction_method,
             "confidence_score": round(self.confidence_score, 4),
             "overall_rank": self.overall_rank,
             "category_rank": self.category_rank,
+            "gender_rank": self.gender_rank,
             "category_gender_rank": self.category_gender_rank,
             "tsp_rank": self.tsp_rank,
             "non_tsp_rank": self.non_tsp_rank,
+            "sub_category_rank": self.sub_category_rank,
             "normalized_rank": self.normalized_rank,
+            "tie_group_count": self.tie_group_count,
+            "tie_group_start": self.tie_group_start,
+            "tie_group_end": self.tie_group_end,
             "percentile": self.percentile,
             "ranking_score": self.ranking_score,
         }
@@ -490,6 +505,10 @@ def download_drive_pdf(drive_url_or_id: str, dest_path: str, timeout: int = 120)
 # HEADER RECOGNITION & COLUMN DETECTION
 # =============================================================================
 HEADER_SYNONYMS: Dict[str, List[str]] = {
+    "official_rank": [
+        "merit", "merit no", "merit no.", "merit rank", "overall rank", "rank",
+        "मेरिट", "वरिष्ठता", "रैंक",
+    ],
     "roll_no": [
         "roll number", "roll no", "roll_no", "rollno", "roll.no", "roll. no",
         "roll", "अनुक्रमांक", "रोल नंबर", "रोल नं", "रोल नं.", "क्रमांक",
@@ -507,6 +526,10 @@ HEADER_SYNONYMS: Dict[str, List[str]] = {
         "scaled marks", "equated marks", "normalized score", "normalised score",
         "नॉर्मलाइज्ड अंक", "सामान्यीकृत अंक",
     ],
+    "sub_category": [
+        "subcat", "sub cat", "sub-cat", "sub category", "subcategory", "sub_category",
+        "horizontal", "उपवर्ग", "विशेष श्रेणी",
+    ],
     "category": [
         "category", "cat", "caste", "reservation category", "वर्ग", "श्रेणी",
     ],
@@ -522,7 +545,7 @@ IGNORED_HEADER_KEYWORDS: Tuple[str, ...] = (
     "sr no", "sr. no", "s.no", "s no", "sl no", "sl. no", "serial",
     "application", "app no", "reg no", "registration", "form no",
     "dob", "date of birth", "birth", "father", "mother", "husband",
-    "merit", "rank", "remarks", "status", "page", "क्र.सं.", "पिता",
+    "remarks", "status", "page", "क्र.सं.", "पिता",
 )
 
 PAGE_NOISE_PATTERNS: Tuple[re.Pattern[str], ...] = (
@@ -553,9 +576,11 @@ def match_header_field(cell_text: str) -> Optional[str]:
     # Check normalized_marks BEFORE raw_marks so "Normalized Marks" doesn't match "Marks"
     check_order = [
         "normalized_marks",
+        "official_rank",
         "roll_no",
         "candidate_name",
         "raw_marks",
+        "sub_category",
         "category",
         "gender",
         "area",
@@ -1146,11 +1171,39 @@ def normalize_area(raw: str) -> str:
         return "NON-TSP"
     if "NON" in s and "TSP" in s:
         return "NON-TSP"
-    if "NT" == s or "NTSP" in s:
+    if s in ("NO", "N", "NT", "NTSP", "FALSE", "0", "-") or "NTSP" in s:
         return "NON-TSP"
-    if "TSP" in s:
+    if s in ("YES", "Y", "TRUE", "1") or "TSP" in s:
         return "TSP"
     return "NON-TSP"
+
+
+def normalize_sub_category(raw: str) -> str:
+    s = re.sub(r"\s+", " ", str(raw or "").strip().upper())
+    if not s or s in ("-", "--", "NA", "N/A", "NONE", "NIL", "NO", "NULL"):
+        return ""
+    if "WIDOW" in s or s == "WD":
+        return "WD"
+    if "DIVORCE" in s or s in ("DV", "DIV"):
+        return "DV"
+    if "EX" in s and ("SER" in s or s in ("EX", "EXS", "EX-S", "EXM")):
+        return "EX"
+    if "SPORT" in s or s in ("SP", "MSP"):
+        return "SPORTS"
+    if any(k in s for k in ("PH", "PWD", "LD", "CP", "VI", "HI", "BL", "LV", "OH", "HANDICAP")):
+        return "PH"
+    return s[:16]
+
+
+def parse_official_rank(raw: str) -> Optional[int]:
+    s = re.sub(r"[^0-9]", "", str(raw or "").strip())
+    if not s or len(s) > 8:
+        return None
+    try:
+        val = int(s)
+        return val if val >= 1 else None
+    except ValueError:
+        return None
 
 
 # =============================================================================
@@ -1489,6 +1542,9 @@ class PDFExtractorV241:
                     source_page=page_num,
                     extraction_method=extraction_method,
                     confidence_score=round(base_conf, 4),
+                    official_rank=parse_official_rank(row_dict.get("official_rank", "")),
+                    sub_category=normalize_sub_category(row_dict.get("sub_category", "")),
+                    row_order=(page_num * 100000) + len(records),
                     ocr_corrected=(roll_ocr_fix or marks_ocr_fix),
                 )
                 records.append(rec)
@@ -1642,34 +1698,27 @@ class PDFExtractorV241:
 
 
 # =============================================================================
-# ADVANCED RANKING ENGINE (STANDARD COMPETITION RANKING: 100, 100, 95 -> 1, 1, 3)
+# ADVANCED RANKING ENGINE (EXACT OFFICIAL PDF MERIT RANK + SEQUENTIAL GROUP RANKS)
 # =============================================================================
 class RankingEngineV241:
     """
-    Computes mathematically exact standard competition rankings:
-    - Overall Rank
-    - Category Rank
-    - Category + Gender Rank
+    Preserves the EXACT Official Merit Rank from the PDF (no same-rank collapsing!)
+    and computes exact sequential (1, 2, 3...) ranks in that official merit order for:
+    - Overall Rank (exact PDF Merit Rank when present, else sequential PDF order)
+    - Category Rank (e.g., SC, OBC, GEN, EWS, MBC, ST)
+    - Total Male / Female Rank (across ALL candidates)
+    - Category + Male / Female Rank (e.g., SC MALE, OBC FEMALE)
     - TSP Rank / Non-TSP Rank
+    - Sub-Category Rank (WD, DV, PH, EX, SPORTS)
     - Normalized Marks Rank (ONLY when official normalized marks exist)
+    - Tie-Group Info (count, start rank, end rank for equal marks — informational only)
     """
 
     @staticmethod
-    def _assign_standard_competition_ranks(
-        items: List[CandidateRecord], score_fn, attr_name: str
-    ) -> None:
-        eligible = [r for r in items if score_fn(r) is not None]
-        # Sort descending by score; roll_no ascending only for deterministic ordering,
-        # NEVER for assigning different ranks to equal scores!
-        eligible.sort(key=lambda r: (-float(score_fn(r)), r.roll_no))
-        prev_score: Optional[float] = None
-        current_rank = 0
-        for idx, rec in enumerate(eligible, start=1):
-            sc = round(float(score_fn(rec)), 6)
-            if prev_score is None or sc != prev_score:
-                current_rank = idx
-                prev_score = sc
-            setattr(rec, attr_name, current_rank)
+    def _assign_sequential_ranks(items: List[CandidateRecord], attr_name: str) -> None:
+        """Assigns exact 1, 2, 3... sequential ranks following the already-sorted official merit order."""
+        for idx, rec in enumerate(items, start=1):
+            setattr(rec, attr_name, idx)
 
     @classmethod
     def compute_rankings(
@@ -1700,47 +1749,110 @@ class RankingEngineV241:
             else:
                 r.ranking_score = r.raw_marks if r.raw_marks is not None else r.normalized_marks
 
-        # 1. Overall Rank
-        cls._assign_standard_competition_ranks(records, lambda r: r.ranking_score, "overall_rank")
+        # 1. Exact Official PDF Merit Order (ZERO tie-collapsing!)
+        official_present = sum(1 for r in records if r.official_rank is not None and r.official_rank >= 1)
+        use_official_pdf_rank = official_present > 0 and (official_present / len(records)) >= 0.80
 
-        # 2. Category Rank
+        if use_official_pdf_rank:
+            records.sort(
+                key=lambda r: (
+                    r.official_rank if r.official_rank is not None else 10**9,
+                    -float(r.ranking_score if r.ranking_score is not None else -10**9),
+                    r.row_order,
+                    r.roll_no,
+                )
+            )
+            for idx, r in enumerate(records, start=1):
+                r.overall_rank = r.official_rank if (r.official_rank is not None and r.official_rank >= 1) else idx
+        else:
+            # No Merit column in PDF -> sort by score descending, preserving exact PDF row order on ties
+            records.sort(
+                key=lambda r: (
+                    -float(r.ranking_score if r.ranking_score is not None else -10**9),
+                    r.row_order,
+                    r.roll_no,
+                )
+            )
+            cls._assign_sequential_ranks(records, "overall_rank")
+
+        # 2. Category Rank (in exact official merit order)
         by_cat: Dict[str, List[CandidateRecord]] = defaultdict(list)
         for r in records:
             by_cat[r.category].append(r)
         for grp in by_cat.values():
-            cls._assign_standard_competition_ranks(grp, lambda r: r.ranking_score, "category_rank")
+            cls._assign_sequential_ranks(grp, "category_rank")
 
-        # 3. Category + Gender Rank
+        # 3. Total Male / Female Rank (across ALL candidates, in exact official merit order)
+        by_gen: Dict[str, List[CandidateRecord]] = defaultdict(list)
+        for r in records:
+            by_gen[r.gender].append(r)
+        for grp in by_gen.values():
+            cls._assign_sequential_ranks(grp, "gender_rank")
+
+        # 4. Category + Male / Female Rank (in exact official merit order)
         by_cat_gen: Dict[Tuple[str, str], List[CandidateRecord]] = defaultdict(list)
         for r in records:
             by_cat_gen[(r.category, r.gender)].append(r)
         for grp in by_cat_gen.values():
-            cls._assign_standard_competition_ranks(grp, lambda r: r.ranking_score, "category_gender_rank")
+            cls._assign_sequential_ranks(grp, "category_gender_rank")
 
-        # 4. TSP Rank & Non-TSP Rank
+        # 5. TSP Rank & Non-TSP Rank (in exact official merit order)
         tsp_recs = [r for r in records if r.area == "TSP"]
         non_tsp_recs = [r for r in records if r.area == "NON-TSP"]
         if tsp_recs:
-            cls._assign_standard_competition_ranks(tsp_recs, lambda r: r.ranking_score, "tsp_rank")
+            cls._assign_sequential_ranks(tsp_recs, "tsp_rank")
         if non_tsp_recs:
-            cls._assign_standard_competition_ranks(non_tsp_recs, lambda r: r.ranking_score, "non_tsp_rank")
+            cls._assign_sequential_ranks(non_tsp_recs, "non_tsp_rank")
 
-        # 5. Official Normalized Marks Rank (STRICTLY ONLY when normalized_marks exists)
+        # 6. Sub-Category Rank (WD, DV, PH, EX, SPORTS)
+        by_subcat: Dict[str, List[CandidateRecord]] = defaultdict(list)
+        for r in records:
+            if r.sub_category:
+                by_subcat[r.sub_category].append(r)
+        for grp in by_subcat.values():
+            cls._assign_sequential_ranks(grp, "sub_category_rank")
+
+        # 7. Official Normalized Marks Rank (STRICTLY ONLY when normalized_marks exists)
         norm_recs = [r for r in records if r.normalized_marks is not None]
         if norm_recs:
-            cls._assign_standard_competition_ranks(norm_recs, lambda r: r.normalized_marks, "normalized_rank")
+            norm_sorted = sorted(
+                norm_recs,
+                key=lambda r: (
+                    -float(r.normalized_marks),
+                    r.overall_rank or 10**9,
+                    r.roll_no,
+                ),
+            )
+            cls._assign_sequential_ranks(norm_sorted, "normalized_rank")
 
-        # 6. Percentiles & Summary Statistics
-        total = len(records)
+        # 8. Tie-Group Metadata (informational only: how many share exact marks & their rank range)
+        by_score: Dict[float, List[CandidateRecord]] = defaultdict(list)
         for r in records:
-            if r.overall_rank is not None:
-                if total <= 1:
-                    r.percentile = 100.0
-                else:
-                    r.percentile = round(((total - r.overall_rank) / (total - 1)) * 100.0, 2)
+            if r.ranking_score is not None:
+                by_score[round(float(r.ranking_score), 4)].append(r)
+        for grp in by_score.values():
+            ranks_in_grp = [r.overall_rank for r in grp if r.overall_rank is not None]
+            tgc = len(grp)
+            tgs = min(ranks_in_grp) if ranks_in_grp else None
+            tge = max(ranks_in_grp) if ranks_in_grp else None
+            for r in grp:
+                r.tie_group_count = tgc
+                r.tie_group_start = tgs
+                r.tie_group_end = tge
 
-        # Sort records by overall_rank ascending, roll_no ascending
-        records.sort(key=lambda r: (r.overall_rank or 10**9, r.roll_no))
+        # 9. Percentiles & Summary Statistics
+        total = len(records)
+        all_scores = [float(r.ranking_score) for r in records if r.ranking_score is not None]
+        avg_marks = round(sum(all_scores) / len(all_scores), 2) if all_scores else 0.0
+        top100_idx = min(99, total - 1)
+        top100_marks = round(float(records[top100_idx].ranking_score or 0.0), 4) if records else 0.0
+
+        for idx, r in enumerate(records, start=1):
+            rank_for_pct = r.overall_rank if (r.overall_rank is not None and r.overall_rank <= total) else idx
+            if total <= 1:
+                r.percentile = 100.0
+            else:
+                r.percentile = round(max(0.0, min(100.0, ((total - rank_for_pct) / (total - 1)) * 100.0)), 2)
 
         topper = records[0]
         cat_stats: Dict[str, Dict[str, Any]] = {}
@@ -1753,12 +1865,52 @@ class RankingEngineV241:
                 "avg_marks": round(sum(scores) / len(scores), 2) if scores else None,
             }
 
+        gender_totals = {g: len(grp) for g, grp in sorted(by_gen.items())}
+        cat_gen_totals = {f"{c}_{g}": len(grp) for (c, g), grp in sorted(by_cat_gen.items())}
+        sub_cat_totals = {sc: len(grp) for sc, grp in sorted(by_subcat.items())}
+
+        # 10-bucket Bell Curve Histogram
+        histogram: List[Dict[str, Any]] = []
+        if all_scores:
+            min_s, max_s = min(all_scores), max(all_scores)
+            span = max(1.0, max_s - min_s)
+            buckets = 10
+            step = span / buckets
+            counts = [0] * buckets
+            for s in all_scores:
+                bi = min(buckets - 1, int((s - min_s) / step))
+                counts[bi] += 1
+            for bi in range(buckets):
+                lo = round(min_s + bi * step, 1)
+                hi = round(min_s + (bi + 1) * step, 1)
+                histogram.append({"label": f"{lo}-{hi}", "count": counts[bi]})
+
+        top5 = [
+            {
+                "roll": r.roll_no,
+                "name": r.candidate_name,
+                "marks": r.ranking_score,
+                "cat": r.category,
+                "gender": r.gender,
+                "rank": r.overall_rank,
+            }
+            for r in records[:5]
+        ]
+
         summary = {
             "total_candidates": total,
+            "used_official_pdf_rank": use_official_pdf_rank,
             "effective_ranking_basis": effective_basis,
             "has_official_normalized_marks": has_official_normalized,
             "tsp_count": len(tsp_recs),
             "non_tsp_count": len(non_tsp_recs),
+            "avg_marks": avg_marks,
+            "top100_marks": top100_marks,
+            "gender_totals": gender_totals,
+            "cat_gen_totals": cat_gen_totals,
+            "sub_cat_totals": sub_cat_totals,
+            "histogram": histogram,
+            "top5": top5,
             "topper": {
                 "roll_no": topper.roll_no,
                 "candidate_name": topper.candidate_name,
