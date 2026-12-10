@@ -1,0 +1,204 @@
+name: RKG V241 Ultra Apex Rank Shard Builder
+
+on:
+  workflow_dispatch:
+    inputs:
+      job_id:
+        description: "Unique Rank Build Job ID (auto-generated if empty)"
+        required: false
+        type: string
+        default: ""
+      rank_list_id:
+        description: "Existing or pre-assigned RankListID"
+        required: false
+        type: string
+        default: ""
+      exam_name:
+        description: "Official Examination Name (e.g., RPSC RAS Pre 2026)"
+        required: true
+        type: string
+      drive_pdf_url:
+        description: "Google Drive Shareable PDF Link or Drive File ID"
+        required: true
+        type: string
+      folder_name:
+        description: "Target shard folder slug under ranks/ (auto-generated if empty)"
+        required: false
+        type: string
+        default: ""
+      max_marks:
+        description: "Maximum Marks for validation (optional, e.g. 200)"
+        required: false
+        type: string
+        default: ""
+      ranking_policy:
+        description: "Ranking Policy: AUTO, RAW_MARKS, or NORMALIZED_MARKS"
+        required: false
+        type: choice
+        default: "AUTO"
+        options:
+          - AUTO
+          - RAW_MARKS
+          - NORMALIZED_MARKS
+      column_mapping_json:
+        description: "Optional JSON column mapping override (e.g. {\"roll_no\":0,\"raw_marks\":2})"
+        required: false
+        type: string
+        default: ""
+      manual_corrections_json:
+        description: "Optional JSON array of admin manual candidate corrections"
+        required: false
+        type: string
+        default: ""
+      auto_publish_threshold:
+        description: "Minimum build confidence (0.0-1.0) for auto-publishing"
+        required: false
+        type: string
+        default: "0.85"
+      force_publish:
+        description: "Bypass confidence gate after admin approval (true/false)"
+        required: false
+        type: boolean
+        default: false
+
+  repository_dispatch:
+    types: [build_rank_shards]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: rkg-rank-builder-${{ github.event.inputs.folder_name || github.event.client_payload.folder_name || github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  build-and-publish-shards:
+    name: Extract, Validate, Rank & Publish 1000 Shards (V241)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    env:
+      JOB_ID: ${{ github.event.inputs.job_id || github.event.client_payload.job_id || format('GH_{0}', github.run_id) }}
+      RANK_LIST_ID: ${{ github.event.inputs.rank_list_id || github.event.client_payload.rank_list_id || '' }}
+      EXAM_NAME: ${{ github.event.inputs.exam_name || github.event.client_payload.exam_name }}
+      DRIVE_PDF_URL: ${{ github.event.inputs.drive_pdf_url || github.event.client_payload.drive_pdf_url }}
+      FOLDER_NAME: ${{ github.event.inputs.folder_name || github.event.client_payload.folder_name || '' }}
+      MAX_MARKS: ${{ github.event.inputs.max_marks || github.event.client_payload.max_marks || '' }}
+      RANKING_POLICY: ${{ github.event.inputs.ranking_policy || github.event.client_payload.ranking_policy || 'AUTO' }}
+      COLUMN_MAPPING_JSON: ${{ github.event.inputs.column_mapping_json || github.event.client_payload.column_mapping_json || '' }}
+      MANUAL_CORRECTIONS_JSON: ${{ github.event.inputs.manual_corrections_json || github.event.client_payload.manual_corrections_json || '' }}
+      AUTO_PUBLISH_THRESHOLD: ${{ github.event.inputs.auto_publish_threshold || github.event.client_payload.auto_publish_threshold || '0.85' }}
+      FORCE_PUBLISH: ${{ github.event.inputs.force_publish || github.event.client_payload.force_publish || 'false' }}
+      CALLBACK_URL: ${{ secrets.RKG_CALLBACK_URL }}
+      CALLBACK_SECRET: ${{ secrets.RKG_CALLBACK_SECRET }}
+      RESULT_JSON_OUT: build_result.json
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Setup Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Install OCR & PDF System Packages (Tesseract Eng+Hin + Poppler)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq tesseract-ocr tesseract-ocr-eng tesseract-ocr-hin poppler-utils libgl1
+
+      - name: Install Python Dependencies
+        run: |
+          python -m pip install --upgrade pip -q
+          pip install -q pymupdf pdfplumber pypdf pypdfium2 pytesseract opencv-python-headless pillow numpy gdown requests
+
+      - name: Locate V241 Builder Script
+        id: locate_script
+        run: |
+          if [ -f "scripts/build_rank_shards_v241.py" ]; then
+            echo "script_path=scripts/build_rank_shards_v241.py" >> "$GITHUB_OUTPUT"
+          elif [ -f "Build Rank Shards V241.py" ]; then
+            echo "script_path=Build Rank Shards V241.py" >> "$GITHUB_OUTPUT"
+          elif [ -f "build_rank_shards.py" ]; then
+            echo "script_path=build_rank_shards.py" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::V241 Python builder script not found. Place it at scripts/build_rank_shards_v241.py"
+            exit 1
+          fi
+
+      - name: Run V241 Extraction, Validation, Ranking & Shard Builder
+        id: run_builder
+        run: |
+          python3 "${{ steps.locate_script.outputs.script_path }}" \
+            --output-root "ranks" \
+            --result-json-out "${RESULT_JSON_OUT}"
+
+      - name: Upload Extraction Preview Artifact
+        if: always() && hashFiles('build_result.json') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: rkg-build-report-${{ env.JOB_ID }}
+          path: |
+            build_result.json
+            ranks/*/preview.json
+          retention-days: 14
+
+      - name: Commit & Push Validated Shards (Only When Approved/High-Confidence)
+        id: publish_git
+        if: steps.run_builder.outputs.build_status == 'BUILT'
+        run: |
+          TARGET_FOLDER="${{ steps.run_builder.outputs.folder_name }}"
+          git config user.name "RKG Ultra Apex Autopilot"
+          git config user.email "autopilot@rajasthangkguru.local"
+          git add "ranks/${TARGET_FOLDER}"
+          if git diff --cached --quiet; then
+            echo "No shard diff detected; using HEAD commit SHA."
+          else
+            git commit -m "chore(ranks): publish V241 verified shards for ${EXAM_NAME} [${JOB_ID}]"
+            git pull --rebase origin "${{ github.ref_name }}"
+            git push origin "HEAD:${{ github.ref_name }}"
+          fi
+          COMMIT_SHA=$(git rev-parse HEAD)
+          CDN_URL="https://cdn.jsdelivr.net/gh/${{ github.repository }}@${COMMIT_SHA}/ranks/${TARGET_FOLDER}"
+          echo "commit_sha=${COMMIT_SHA}" >> "$GITHUB_OUTPUT"
+          echo "cdn_url=${CDN_URL}" >> "$GITHUB_OUTPUT"
+          echo "Published commit-pinned CDN URL: ${CDN_URL}"
+
+      - name: Verify Commit-Pinned jsDelivr CDN & Send COMPLETED Callback
+        if: steps.run_builder.outputs.build_status == 'BUILT'
+        run: |
+          python3 "${{ steps.locate_script.outputs.script_path }}" \
+            --verify-cdn-url "${{ steps.publish_git.outputs.cdn_url }}" \
+            --commit-sha "${{ steps.publish_git.outputs.commit_sha }}" \
+            --result-json-out "${RESULT_JSON_OUT}"
+
+      - name: Send Failure Callback (Preserving Existing LIVE Rank List)
+        if: failure()
+        run: |
+          python3 - << 'PYEOF'
+          import json, os, requests
+          url = os.environ.get("CALLBACK_URL", "").strip()
+          secret = os.environ.get("CALLBACK_SECRET", "").strip()
+          if url:
+              payload = {
+                  "action": "githubRankBuildCallback",
+                  "callbackSecret": secret,
+                  "jobId": os.environ.get("JOB_ID", ""),
+                  "rankListId": os.environ.get("RANK_LIST_ID", ""),
+                  "examName": os.environ.get("EXAM_NAME", ""),
+                  "folderName": os.environ.get("FOLDER_NAME", ""),
+                  "status": "FAILED",
+                  "errorCode": "GITHUB_WORKFLOW_FAILURE",
+                  "errorMessage": f"GitHub Actions workflow run {os.environ.get('GITHUB_RUN_ID', '')} failed. Previous LIVE rank list preserved.",
+                  "githubRunId": os.environ.get("GITHUB_RUN_ID", ""),
+                  "githubRunUrl": f"https://github.com/{os.environ.get('GITHUB_REPOSITORY', '')}/actions/runs/{os.environ.get('GITHUB_RUN_ID', '')}"
+              }
+              try:
+                  requests.post(url, json=payload, timeout=25)
+              except Exception as e:
+                  print(f"Failure callback warning: {e}")
+          PYEOF
